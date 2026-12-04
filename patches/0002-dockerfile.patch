@@ -1,5 +1,5 @@
 diff --git a/Dockerfile b/Dockerfile
-index 8605818f9e..905d9bad7b 100644
+index 8605818f9e..d606f19247 100644
 --- a/Dockerfile
 +++ b/Dockerfile
 @@ -7,6 +7,8 @@ ARG NEXT_PUBLIC_LICENSE_CONSENT
@@ -19,18 +19,24 @@ index 8605818f9e..905d9bad7b 100644
    DATABASE_URL=$DATABASE_URL \
    DATABASE_DIRECT_URL=$DATABASE_URL \
    NEXTAUTH_SECRET=${NEXTAUTH_SECRET} \
-@@ -80,13 +83,15 @@ WORKDIR /calcom
+@@ -80,13 +83,20 @@ WORKDIR /calcom
  
  RUN apt-get update && apt-get install -y --no-install-recommends netcat-openbsd wget && rm -rf /var/lib/apt/lists/*
  
 -COPY --from=builder-two /calcom ./
-+# cal-diy-selfhost patches/0002: owned by and run as the unprivileged node user (uid 1000).
++# cal-diy-selfhost patches/0002: owned by and run as the unprivileged node user (uid 1000). WORKDIR
++# made /calcom as root and COPY --chown doesn't change it, so hand it over too: `yarn start` (turbo)
++# creates /calcom/.turbo.
++RUN chown node:node /calcom
 +COPY --chown=node:node --from=builder-two /calcom ./
  ARG NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000
  ENV NEXT_PUBLIC_WEBAPP_URL=$NEXT_PUBLIC_WEBAPP_URL \
    BUILT_NEXT_PUBLIC_WEBAPP_URL=$NEXT_PUBLIC_WEBAPP_URL
  
- ENV NODE_ENV=production
+-ENV NODE_ENV=production
++ENV NODE_ENV=production \
++  NEXT_TELEMETRY_DISABLED=1 \
++  TURBO_TELEMETRY_DISABLED=1
  EXPOSE 3000
 +USER node
  
