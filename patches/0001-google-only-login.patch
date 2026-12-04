@@ -147,3 +147,15 @@ index 296e64559f..8aa32e6f46 100644
  
  function isNumber(n: string) {
    return !Number.isNaN(parseFloat(n)) && !Number.isNaN(+n);
+diff --git a/turbo.json b/turbo.json
+index 8b40d67e20..a66632b17a 100644
+--- a/turbo.json
++++ b/turbo.json
+@@ -94,6 +94,7 @@
+     "LARK_OPEN_APP_ID",
+     "LARK_OPEN_APP_SECRET",
+     "LARK_OPEN_VERIFICATION_TOKEN",
++    "LUXUS_GOOGLE_ONLY_LOGIN",
+     "MOCK_PAYMENT_APP_ENABLED",
+     "MS_GRAPH_CLIENT_ID",
+     "MS_GRAPH_CLIENT_SECRET",
