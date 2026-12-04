@@ -1,0 +1,38 @@
+diff --git a/Dockerfile b/Dockerfile
+index 8605818f9e..905d9bad7b 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -7,6 +7,8 @@ ARG NEXT_PUBLIC_LICENSE_CONSENT
+ ARG NEXT_PUBLIC_WEBSITE_TERMS_URL
+ ARG NEXT_PUBLIC_WEBSITE_PRIVACY_POLICY_URL
+ ARG CALCOM_TELEMETRY_DISABLED
++# cal-diy-selfhost patches/0002: read by Next.js at build time; without the ARG it is never set.
++ARG NEXT_PUBLIC_DISABLE_SIGNUP
+ ARG DATABASE_URL
+ ARG NEXTAUTH_SECRET=secret
+ ARG CALENDSO_ENCRYPTION_KEY=secret
+@@ -24,6 +26,7 @@ ENV NEXT_PUBLIC_WEBAPP_URL=http://NEXT_PUBLIC_WEBAPP_URL_PLACEHOLDER \
+   NEXT_PUBLIC_WEBSITE_TERMS_URL=$NEXT_PUBLIC_WEBSITE_TERMS_URL \
+   NEXT_PUBLIC_WEBSITE_PRIVACY_POLICY_URL=$NEXT_PUBLIC_WEBSITE_PRIVACY_POLICY_URL \
+   CALCOM_TELEMETRY_DISABLED=$CALCOM_TELEMETRY_DISABLED \
++  NEXT_PUBLIC_DISABLE_SIGNUP=$NEXT_PUBLIC_DISABLE_SIGNUP \
+   DATABASE_URL=$DATABASE_URL \
+   DATABASE_DIRECT_URL=$DATABASE_URL \
+   NEXTAUTH_SECRET=${NEXTAUTH_SECRET} \
+@@ -80,13 +83,15 @@ WORKDIR /calcom
+ 
+ RUN apt-get update && apt-get install -y --no-install-recommends netcat-openbsd wget && rm -rf /var/lib/apt/lists/*
+ 
+-COPY --from=builder-two /calcom ./
++# cal-diy-selfhost patches/0002: owned by and run as the unprivileged node user (uid 1000).
++COPY --chown=node:node --from=builder-two /calcom ./
+ ARG NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000
+ ENV NEXT_PUBLIC_WEBAPP_URL=$NEXT_PUBLIC_WEBAPP_URL \
+   BUILT_NEXT_PUBLIC_WEBAPP_URL=$NEXT_PUBLIC_WEBAPP_URL
+ 
+ ENV NODE_ENV=production
+ EXPOSE 3000
++USER node
+ 
+ HEALTHCHECK --interval=30s --timeout=30s --retries=5 \
+   CMD wget --spider http://localhost:3000 || exit 1

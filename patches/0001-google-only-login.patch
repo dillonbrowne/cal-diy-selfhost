@@ -1,0 +1,149 @@
+diff --git a/apps/web/app/(use-page-wrapper)/auth/setup/page.tsx b/apps/web/app/(use-page-wrapper)/auth/setup/page.tsx
+index 2fadd6c1e6..7dfb3d007c 100644
+--- a/apps/web/app/(use-page-wrapper)/auth/setup/page.tsx
++++ b/apps/web/app/(use-page-wrapper)/auth/setup/page.tsx
+@@ -26,6 +26,10 @@ const getData = withAppDirSsr<ClientPageProps>(getServerSideProps);
+ const stepSchema = z.enum(["1", "2", "3", "4"]);
+ 
+ const ServerPage = async ({ params, searchParams: _searchParams }: ServerPageProps) => {
++  // cal-diy-selfhost patches/0001: no password setup with Google-only login.
++  if (process.env.LUXUS_GOOGLE_ONLY_LOGIN === "1") {
++    return redirect("/auth/login");
++  }
+   const searchParams = await _searchParams;
+   const stepResult = stepSchema.safeParse(searchParams?.step);
+ 
+diff --git a/apps/web/app/api/auth/forgot-password/route.ts b/apps/web/app/api/auth/forgot-password/route.ts
+index b0e3fb6730..0e20646b1e 100644
+--- a/apps/web/app/api/auth/forgot-password/route.ts
++++ b/apps/web/app/api/auth/forgot-password/route.ts
+@@ -10,6 +10,10 @@ import type { NextRequest } from "next/server";
+ import { NextResponse } from "next/server";
+ 
+ async function handler(req: NextRequest) {
++  // cal-diy-selfhost patches/0001: Google-only login has no passwords to reset.
++  if (process.env.LUXUS_GOOGLE_ONLY_LOGIN === "1") {
++    return NextResponse.json({ message: "Password reset is disabled" }, { status: 403 });
++  }
+   const body = await parseRequestData(req);
+   const email = emailSchema.transform((val) => val.toLowerCase()).safeParse(body?.email);
+ 
+diff --git a/apps/web/app/api/auth/setup/route.ts b/apps/web/app/api/auth/setup/route.ts
+index 693b9597a7..0b544b05a3 100644
+--- a/apps/web/app/api/auth/setup/route.ts
++++ b/apps/web/app/api/auth/setup/route.ts
+@@ -26,6 +26,10 @@ const querySchema = z.object({
+ });
+ 
+ async function handler(req: NextRequest) {
++  // cal-diy-selfhost patches/0001: Google-only login never creates a password admin.
++  if (process.env.LUXUS_GOOGLE_ONLY_LOGIN === "1") {
++    throw new HttpError({ statusCode: 403, message: "Password setup is disabled." });
++  }
+   const userCount = await prisma.user.count();
+   if (userCount !== 0) {
+     throw new HttpError({ statusCode: 400, message: "No setup needed." });
+diff --git a/apps/web/modules/auth/login-view.tsx b/apps/web/modules/auth/login-view.tsx
+index 1f77f10c9c..44ddd19971 100644
+--- a/apps/web/modules/auth/login-view.tsx
++++ b/apps/web/modules/auth/login-view.tsx
+@@ -105,6 +105,8 @@ export default function Login({
+   csrfToken,
+   isGoogleLoginEnabled,
+   isOutlookLoginEnabled,
++  // cal-diy-selfhost patches/0001: false with LUXUS_GOOGLE_ONLY_LOGIN=1, which hides the password form.
++  isPasswordLoginEnabled = true,
+   totpEmail,
+ }: PageProps) {
+   const searchParams = useCompatSearchParams();
+@@ -233,14 +235,17 @@ export default function Login({
+                 </div>
+ 
+                 {/* Divider */}
++                {isPasswordLoginEnabled && (
+                 <div className="my-6 flex items-center gap-4">
+                   <Separator className="flex-1" />
+                   <span className="text-sm text-zinc-400">{t("or").toLowerCase()}</span>
+                   <Separator className="flex-1" />
+                 </div>
++                )}
+               </>
+             )}
+ 
++            {(isPasswordLoginEnabled || twoFactorRequired) && (
+             <form onSubmit={methods.handleSubmit(onSubmit)} noValidate data-testid="login-form">
+               <input defaultValue={csrfToken || undefined} type="hidden" hidden {...register("csrfToken")} />
+ 
+@@ -317,6 +322,7 @@ export default function Login({
+                 {twoFactorRequired ? t("submit") : t("continue")}
+               </Button>
+             </form>
++            )}
+ 
+             {/* Two Factor Footer */}
+             {twoFactorRequired && (
+diff --git a/apps/web/server/lib/auth/login/getServerSideProps.tsx b/apps/web/server/lib/auth/login/getServerSideProps.tsx
+index b1be1597dc..527aab3052 100644
+--- a/apps/web/server/lib/auth/login/getServerSideProps.tsx
++++ b/apps/web/server/lib/auth/login/getServerSideProps.tsx
+@@ -74,7 +74,10 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
+     };
+   }
+ 
+-  const userExists = await prisma.user.findFirst({ select: { id: true } });
++  // cal-diy-selfhost patches/0001: Google-only login has no password setup; the first person to
++  // sign in with Google becomes the first user (and is made an admin by hand).
++  const googleOnlyLogin = process.env.LUXUS_GOOGLE_ONLY_LOGIN === "1";
++  const userExists = googleOnlyLogin || (await prisma.user.findFirst({ select: { id: true } }));
+   if (!userExists) {
+     // Proceed to new onboarding to create first admin user
+     return {
+@@ -89,6 +92,7 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
+       csrfToken: await getCsrfToken(context),
+       isGoogleLoginEnabled: IS_GOOGLE_LOGIN_ENABLED,
+       isOutlookLoginEnabled: false,
++      isPasswordLoginEnabled: !googleOnlyLogin,
+       totpEmail,
+     },
+   };
+diff --git a/packages/features/auth/lib/next-auth-options.ts b/packages/features/auth/lib/next-auth-options.ts
+index 296e64559f..8aa32e6f46 100644
+--- a/packages/features/auth/lib/next-auth-options.ts
++++ b/packages/features/auth/lib/next-auth-options.ts
+@@ -300,7 +300,10 @@ export const CalComCredentialsProvider = CredentialsProvider({
+   authorize: authorizeCredentials,
+ });
+ 
+-const providers: Provider[] = [CalComCredentialsProvider];
++// cal-diy-selfhost patches/0001: with LUXUS_GOOGLE_ONLY_LOGIN=1 there is no password or magic-link
++// login, only the identity providers (Google). Unset it to get both back.
++const LUXUS_GOOGLE_ONLY_LOGIN = process.env.LUXUS_GOOGLE_ONLY_LOGIN === "1";
++const providers: Provider[] = LUXUS_GOOGLE_ONLY_LOGIN ? [] : [CalComCredentialsProvider];
+ type SamlIdpUser = {
+   id: number;
+   userId: number;
+@@ -356,14 +359,16 @@ if (OUTLOOK_LOGIN_ENABLED && OUTLOOK_CLIENT_ID && OUTLOOK_CLIENT_SECRET) {
+   );
+ }
+ 
+-providers.push(
+-  EmailProvider({
+-    type: "email",
+-    maxAge: 10 * 60 * 60, // Magic links are valid for 10 min only
+-    // Here we setup the sendVerificationRequest that calls the email template with the identifier (email) and token to verify.
+-    sendVerificationRequest: async (props) => (await import("./sendVerificationRequest")).default(props),
+-  })
+-);
++if (!LUXUS_GOOGLE_ONLY_LOGIN) {
++  providers.push(
++    EmailProvider({
++      type: "email",
++      maxAge: 10 * 60 * 60, // Magic links are valid for 10 min only
++      // Here we setup the sendVerificationRequest that calls the email template with the identifier (email) and token to verify.
++      sendVerificationRequest: async (props) => (await import("./sendVerificationRequest")).default(props),
++    })
++  );
++}
+ 
+ function isNumber(n: string) {
+   return !Number.isNaN(parseFloat(n)) && !Number.isNaN(+n);

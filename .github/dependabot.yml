@@ -1,0 +1,24 @@
+# Keeps the build current without anyone watching upstream (README.md, "Staying current").
+version: 2
+updates:
+  # Moves the `upstream` submodule to the head of calcom/cal.diy's main once a week. The pull
+  # request's build applies patches/ and smoke-tests the result; merge it when it is green.
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/New_York
+    commit-message:
+      prefix: "chore(upstream)"
+    labels: [upstream]
+
+  # The pinned actions in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "ci"
+    labels: [ci]

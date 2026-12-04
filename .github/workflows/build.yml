@@ -1,0 +1,144 @@
+# Builds Cal.diy (the `upstream` submodule, pinned to one commit) with patches/ applied, smoke-tests
+# the image against a throwaway Postgres, and on main publishes it to GHCR. README.md has the why.
+#
+# Pull requests (Dependabot's weekly upstream bump included) build and smoke-test only: a patch that
+# no longer applies, a build that breaks, or an image that lets a password login back in fails here,
+# before anything is published. Nothing is published from a pull request.
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # A superseded PR build is worthless; a main build is a release, so it always finishes.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  IMAGE: ghcr.io/dillonbrowne/cal-diy
+
+jobs:
+  build:
+    # Public repositories get 4 vCPU / 16 GB runners. Cal.diy's Next.js build sets a 6 GiB heap
+    # (build-args.env), which a 7 GB private runner would not survive.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write # only used on main, by the publish step
+
+    services:
+      # Same major as production. The smoke test runs every migration on an empty database.
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: cal
+          POSTGRES_PASSWORD: cal
+          POSTGRES_DB: cal
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cal"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The build stage's node_modules and the exported image need more than the runner's free disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Apply patches
+        run: |
+          for p in patches/*.patch; do
+            echo "applying $p"
+            if ! git -C upstream apply --3way --whitespace=nowarn "../$p"; then
+              echo "::error file=$p::$p no longer applies to upstream $(git -C upstream rev-parse --short HEAD). Rebase it (README.md, \"When a patch stops applying\")."
+              exit 1
+            fi
+          done
+          git -C upstream status --short
+
+      - name: Read build arguments
+        id: args
+        run: |
+          {
+            echo 'build-args<<BUILD_ARGS_EOF'
+            grep -v -E '^[[:space:]]*(#|$)' build-args.env
+            echo 'BUILD_ARGS_EOF'
+            echo "upstream=$(git -C upstream rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: upstream
+          file: upstream/Dockerfile
+          platforms: linux/amd64
+          build-args: ${{ steps.args.outputs.build-args }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=Cal.diy built from calcom/cal.diy ${{ steps.args.outputs.upstream }} with the patches in ${{ github.repository }}
+            dev.cal-diy-selfhost.upstream-revision=${{ steps.args.outputs.upstream }}
+          load: true
+          tags: cal-diy:candidate
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+
+      - name: Smoke test
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_HOST=localhost:5432 \
+            -e DATABASE_URL=postgresql://cal:cal@localhost:5432/cal \
+            -v "$PWD/smoke-test.sh:/smoke-test.sh:ro" \
+            --entrypoint bash \
+            cal-diy:candidate /smoke-test.sh
+
+      - name: Log in to GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The tag is <UTC date>.<run number>: unique, and it sorts, so deployments can follow it
+      # (and pin its digest). The image that is pushed is the one the smoke test just ran.
+      - name: Publish
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          UPSTREAM: ${{ steps.args.outputs.upstream }}
+        run: |
+          tag="$(date -u +%Y.%m.%d).${GITHUB_RUN_NUMBER}"
+          docker tag cal-diy:candidate "$IMAGE:$tag"
+          docker tag cal-diy:candidate "$IMAGE:latest"
+          docker push "$IMAGE:$tag"
+          docker push "$IMAGE:latest"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$tag")
+          {
+            echo "### Published"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`$IMAGE:$tag\` |"
+            echo "| Pin | \`$IMAGE:$tag@${digest#*@}\` |"
+            echo "| Upstream | [calcom/cal.diy@${UPSTREAM:0:7}](https://github.com/calcom/cal.diy/commit/$UPSTREAM) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "published $IMAGE:$tag@${digest#*@}"
